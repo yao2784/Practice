@@ -42,11 +42,17 @@ void key_scan(key_parm *parm) {
                 message.id=parm->id;
                 message.steps=0U;
                 parm->state=0;
-                osMessageQueuePut(KeyeventQueueHandle,&message,0,osWaitForever);
+                if (osMessageQueuePut(KeyeventQueueHandle, &message, 0U,
+                                     osWaitForever) != osOK ||
+                    (int32_t)osThreadFlagsSet(InputTaskHandle,
+                                              FLAG_KEY) < 0) {
+                    Error_Handler();
+                }
             }
     }
 }
 void StartKeyTask(void *argument) {
+    (void)argument;
     while (1) {
         for (uint8_t i=0;i<2;i++) {
             key_scan(&key[i]);

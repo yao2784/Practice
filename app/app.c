@@ -10,14 +10,16 @@
 app_ui_state_t app_ui_state = {
     .page = PAGE_VIEW,
     .param_state = PARAM_SELECT,
-    .temperature_threshold = 30.0f,
-    .humidity_threshold = 80U,
+    .temperature_threshold = 27.0f,
+    .humidity_threshold = 75U,
     .motor_mode = MOTOR_AUTO,
     .manual_speed = 20U
 };
 
-typedef char uart_message_size_check[
-    (sizeof(uart_message_t) == 64U) ? 1 : -1];
+typedef char uart_frame_size_check[
+    (sizeof(uart_tx_frame_t) == 64U) ? 1 : -1];
+typedef char param_cmd_size_check[
+    (sizeof(param_cmd_t) == 4U) ? 1 : -1];
 
 void system_init(void)
 {
@@ -38,6 +40,39 @@ void system_init(void)
 app_ui_state_t app_get_ui_state(void)
 {
     return app_ui_state;
+}
+
+int app_write_param(uint8_t pid, uint16_t value)
+{
+    switch (pid) {
+    case 0U:
+        if (value < 240U || value > 280U || ((value - 240U) % 5U) != 0U) {
+            return 0;
+        }
+        app_ui_state.temperature_threshold = (float)value / 10.0f;
+        break;
+    case 1U:
+        if (value < 30U || value > 75U) {
+            return 0;
+        }
+        app_ui_state.humidity_threshold = (uint8_t)value;
+        break;
+    case 2U:
+        if (value > 1U) {
+            return 0;
+        }
+        app_ui_state.motor_mode = (app_motor_mode_t)value;
+        break;
+    case 3U:
+        if (value < 20U || value > 100U) {
+            return 0;
+        }
+        app_ui_state.manual_speed = (uint8_t)value;
+        break;
+    default:
+        return 0;
+    }
+    return 1;
 }
 
 void app_update_sensor_state(float temperature, float humidity,

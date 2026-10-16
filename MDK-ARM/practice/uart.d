@@ -10,7 +10,9 @@ practice/uart.o: ..\app\uart.c ..\app\app.h \
   ..\Middlewares\Third_Party\FreeRTOS\Source\include\task.h \
   ..\Middlewares\Third_Party\FreeRTOS\Source\include\list.h \
   ..\Middlewares\Third_Party\FreeRTOS\Source\CMSIS_RTOS_V2\cmsis_os2.h \
-  ..\Core\Inc\usart.h ..\Core\Inc\main.h \
+  ..\Middlewares\Third_Party\FreeRTOS\Source\include\message_buffer.h \
+  ..\Middlewares\Third_Party\FreeRTOS\Source\include\stream_buffer.h \
+  ..\lib\uart_parser.h ..\Core\Inc\usart.h ..\Core\Inc\main.h \
   ..\Drivers\STM32F1xx_HAL_Driver\Inc\stm32f1xx_hal.h \
   ..\Core\Inc\stm32f1xx_hal_conf.h \
   ..\Drivers\STM32F1xx_HAL_Driver\Inc\stm32f1xx_hal_rcc.h \

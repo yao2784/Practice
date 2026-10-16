@@ -30,6 +30,10 @@ void StartKnobTask(void *argument)
                                       0U) != osOK) {
                     Error_Handler();
                 }
+                if ((int32_t)osThreadFlagsSet(InputTaskHandle,
+                                              FLAG_KEY) < 0) {
+                    Error_Handler();
+                }
             }
         }
         osDelay(10U);

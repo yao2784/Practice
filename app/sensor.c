@@ -4,7 +4,25 @@
 #include "gpio.h"
 #include "i2c.h"
 
+#include <stdio.h>
+#include <string.h>
+
 static uint8_t led_state;
+
+static void send_alarm(const char *text, size_t len)
+{
+    uart_tx_frame_t frame = {0};
+
+    if (len >= sizeof(frame.data)) {
+        Error_Handler();
+    }
+    frame.len = (uint16_t)len;
+    memcpy(frame.data, text, len);
+    if (osMessageQueuePut(UartQueueHandle, &frame, 0U,
+                          osWaitForever) != osOK) {
+        Error_Handler();
+    }
+}
 
 void StartSensorTask(void *argument)
 {
@@ -20,7 +38,9 @@ void StartSensorTask(void *argument)
     uint8_t retry;
     HAL_StatusTypeDef result;
     app_ui_state_t settings;
-    uart_message_t message = {0};
+    char text[62];
+    char temperature_text[16];
+    int length;
     (void)argument;
 
     for (;;) {
@@ -109,24 +129,28 @@ void StartSensorTask(void *argument)
                                 temperature_alarm, humidity_alarm);
 
         if (temperature_alarm) {
-            message.type = ALARM_TEMPERATURE;
-            message.temperature = temperature;
-            message.humidity = humidity;
-            message.fan_speed = speed;
-            if (osMessageQueuePut(UartQueueHandle, &message, 0U,
-                                  osWaitForever) != osOK) {
+            length = app_format_temperature(temperature_text,
+                                            sizeof(temperature_text),
+                                            temperature);
+            if (length < 0 || (size_t)length >= sizeof(temperature_text)) {
                 Error_Handler();
             }
+            length = snprintf(text, sizeof(text),
+                              "高温警报！温度：%s℃，风扇转速：%u%%\r\n",
+                              temperature_text, (unsigned int)speed);
+            if (length < 0 || (size_t)length >= sizeof(text)) {
+                Error_Handler();
+            }
+            send_alarm(text, (size_t)length);
         }
         if (humidity_alarm) {
-            message.type = ALARM_HUMIDITY;
-            message.temperature = temperature;
-            message.humidity = humidity;
-            message.fan_speed = speed;
-            if (osMessageQueuePut(UartQueueHandle, &message, 0U,
-                                  osWaitForever) != osOK) {
+            length = snprintf(text, sizeof(text),
+                              "高湿警报！湿度：%u%%RH\r\n",
+                              (unsigned int)(humidity + 0.5f));
+            if (length < 0 || (size_t)length >= sizeof(text)) {
                 Error_Handler();
             }
+            send_alarm(text, (size_t)length);
         }
 
         previous_temperature_alarm = temperature_alarm;

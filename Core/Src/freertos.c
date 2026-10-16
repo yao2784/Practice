@@ -90,6 +90,13 @@ const osThreadAttr_t UartTask_attributes = {
   .stack_size = 256 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
+/* Definitions for UartRxTask */
+osThreadId_t UartRxTaskHandle;
+const osThreadAttr_t UartRxTask_attributes = {
+  .name = "UartRxTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityLow,
+};
 /* Definitions for KeyeventQueue */
 osMessageQueueId_t KeyeventQueueHandle;
 const osMessageQueueAttr_t KeyeventQueue_attributes = {
@@ -99,6 +106,11 @@ const osMessageQueueAttr_t KeyeventQueue_attributes = {
 osMessageQueueId_t UartQueueHandle;
 const osMessageQueueAttr_t UartQueue_attributes = {
   .name = "UartQueue"
+};
+/* Definitions for ParamcmdQueue */
+osMessageQueueId_t ParamcmdQueueHandle;
+const osMessageQueueAttr_t ParamcmdQueue_attributes = {
+  .name = "ParamcmdQueue"
 };
 /* Definitions for LEDTimer */
 osTimerId_t LEDTimerHandle;
@@ -122,6 +134,7 @@ void StartInputTask(void *argument);
 void StartScreenTask(void *argument);
 void StartSensorTask(void *argument);
 void StartUartTask(void *argument);
+extern void StartUartRxTask(void *argument);
 void LEDCallback01(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -133,6 +146,7 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
   */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
+  app_uart_rx_init();
 
   /* USER CODE END Init */
   /* Create the mutex(es) */
@@ -162,6 +176,9 @@ void MX_FREERTOS_Init(void) {
   /* creation of UartQueue */
   UartQueueHandle = osMessageQueueNew (4, 64, &UartQueue_attributes);
 
+  /* creation of ParamcmdQueue */
+  ParamcmdQueueHandle = osMessageQueueNew (4, 4, &ParamcmdQueue_attributes);
+
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
@@ -184,6 +201,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of UartTask */
   UartTaskHandle = osThreadNew(StartUartTask, NULL, &UartTask_attributes);
+
+  /* creation of UartRxTask */
+  UartRxTaskHandle = osThreadNew(StartUartRxTask, NULL, &UartRxTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -315,4 +335,3 @@ __weak void LEDCallback01(void *argument)
 /* USER CODE BEGIN Application */
 
 /* USER CODE END Application */
-

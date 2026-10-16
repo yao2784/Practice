@@ -1,41 +1,96 @@
 #include "app.h"
+#include "FreeRTOS.h"
+#include "message_buffer.h"
+#include "uart_parser.h"
 #include "usart.h"
 
-#include <stdio.h>
+#define RX_SIZE       32U
+#define RX_BUF_SIZE   48U
+#define RX_TIMEOUT    100U
 
-void StartUartTask(void *argument)
+static uint8_t dma_buf[RX_SIZE];
+static MessageBufferHandle_t rx_buf;
+
+static void queue_command(uint8_t pid, uint16_t value)
 {
-    uart_message_t message;
-    char frame[64];
-    char temperature_text[16];
-    int length;
+    param_cmd_t cmd = {pid, value};
+
+    if (osMessageQueuePut(ParamcmdQueueHandle, &cmd, 0U,
+                          osWaitForever) != osOK) {
+        Error_Handler();
+    }
+    if ((int32_t)osThreadFlagsSet(InputTaskHandle, FLAG_UART) < 0) {
+        Error_Handler();
+    }
+}
+
+void app_uart_rx_init(void)
+{
+    rx_buf = xMessageBufferCreate(RX_BUF_SIZE);
+    if (rx_buf == NULL) {
+        Error_Handler();
+    }
+}
+
+void StartUartRxTask(void *argument)
+{
+    uint8_t chunk[RX_SIZE];
+    uart_param_t param;
+    size_t size;
+    uint32_t flags;
+    uint16_t i;
     (void)argument;
 
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf,
+                                     sizeof(dma_buf)) != HAL_OK) {
+        Error_Handler();
+    }
+    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
+
     for (;;) {
-        if (osMessageQueueGet(UartQueueHandle, &message, NULL,
-                              osWaitForever) != osOK) {
-            Error_Handler();
-        }
-        if (message.type == ALARM_TEMPERATURE) {
-            if (app_format_temperature(temperature_text,
-                                       sizeof(temperature_text),
-                                       message.temperature) < 0) {
-                Error_Handler();
+        flags = osThreadFlagsWait(FLAG_RX | FLAG_RX_ERROR,
+                                  osFlagsWaitAny, RX_TIMEOUT);
+        if (flags == osFlagsErrorTimeout) {
+            if (uart_parser_busy()) {
+                uart_parser_reset();
             }
-            length = snprintf(frame, sizeof(frame),
-                              "高温警报！温度：%s℃，风扇转速：%u%%\r\n",
-                              temperature_text, message.fan_speed);
-        } else {
-            length = snprintf(frame, sizeof(frame),
-                              "高湿警报！湿度：%u%%RH\r\n",
-                              (unsigned int)(message.humidity + 0.5f));
+            continue;
         }
-        if (length < 0 || (size_t)length >= sizeof(frame)) {
+        if ((int32_t)flags < 0 || (flags & FLAG_RX_ERROR) != 0U) {
             Error_Handler();
         }
-        if (HAL_UART_Transmit(&huart2, (uint8_t *)frame, (uint16_t)length,
-                              HAL_MAX_DELAY) != HAL_OK) {
+
+        while ((size = xMessageBufferReceive(rx_buf, chunk,
+                                              sizeof(chunk), 0U)) != 0U) {
+            for (i = 0U; i < size; i++) {
+                if (uart_parser_feed(chunk[i], &param)) {
+                    queue_command(param.pid, param.value);
+                }
+            }
+        }
+    }
+}
+
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
+{
+    size_t sent;
+    uint32_t flags;
+
+    if (huart != &huart2) {
+        return;
+    }
+    if (size != 0U) {
+        sent = xMessageBufferSendFromISR(rx_buf, dma_buf, size, NULL);
+        flags = (sent == size)
+                    ? FLAG_RX
+                    : FLAG_RX_ERROR;
+        if ((int32_t)osThreadFlagsSet(UartRxTaskHandle, flags) < 0) {
             Error_Handler();
         }
     }
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart2, dma_buf,
+                                     sizeof(dma_buf)) != HAL_OK) {
+        Error_Handler();
+    }
+    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
 }
