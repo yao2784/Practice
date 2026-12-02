@@ -11,6 +11,7 @@ static uint8_t led_state;
 
 static void send_alarm(const char *text, size_t len)
 {
+#if (APP_ALARM_UART_ENABLE != 0)
     uart_tx_frame_t frame = {0};
 
     if (len >= sizeof(frame.data)) {
@@ -22,6 +23,10 @@ static void send_alarm(const char *text, size_t len)
                           osWaitForever) != osOK) {
         Error_Handler();
     }
+#else
+    (void)text;
+    (void)len;
+#endif
 }
 
 void StartSensorTask(void *argument)

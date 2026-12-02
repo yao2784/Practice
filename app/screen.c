@@ -28,6 +28,7 @@ void StartScreenTask(void *argument)
     app_ui_state_t previous = {0};
     uint8_t previous_valid = 0U;
     uint8_t previous_blink = 0U;
+    uint16_t previous_rpm = 0U;
     uint8_t blink;
     char row[32];
     char temperature_text[16];
@@ -35,9 +36,11 @@ void StartScreenTask(void *argument)
 
     for (;;) {
         snapshot = app_get_ui_state();
+        uint16_t rpm = app_get_fan_rpm();
         blink = (uint8_t)((osKernelGetTickCount() / 500U) & 1U);
 
         if (!previous_valid || state_changed(&snapshot, &previous) ||
+            (snapshot.page == PAGE_VIEW && rpm != previous_rpm) ||
             (snapshot.page == PAGE_PARAM &&
              snapshot.param_state == PARAM_EDIT &&
              blink != previous_blink)) {
@@ -57,23 +60,21 @@ void StartScreenTask(void *argument)
                 (void)snprintf(row, sizeof(row), "湿度:%u%%RH",
                                (unsigned int)(snapshot.humidity + 0.5f));
                 OLED_PrintString(0U, 32U, row, &font16x16, OLED_COLOR_NORMAL);
-                OLED_PrintString(0U, 48U, "风速", &font16x16, OLED_COLOR_NORMAL);
-                (void)snprintf(row, sizeof(row), "%u%%",
-                               snapshot.motor_mode == MOTOR_MANUAL
-                                   ? snapshot.manual_speed
-                                   : snapshot.fan_speed);
-                OLED_PrintASCIIString(32U, 50U, row, &afont12x6,
+                OLED_PrintString(0U, 48U, "转速:", &font16x16, OLED_COLOR_NORMAL);
+                (void)snprintf(row, sizeof(row), "%urpm", (unsigned int)rpm);
+                OLED_PrintASCIIString(48U, 50U, row, &afont12x6,
                                       OLED_COLOR_NORMAL);
+                char *status;
                 if (snapshot.temperature_alarm && snapshot.humidity_alarm) {
-                    (void)snprintf(row, sizeof(row), "状态:报警");
+                    status = "报警";
                 } else if (snapshot.temperature_alarm) {
-                    (void)snprintf(row, sizeof(row), "状态:高温");
+                    status = "高温";
                 } else if (snapshot.humidity_alarm) {
-                    (void)snprintf(row, sizeof(row), "状态:高湿");
+                    status = "高湿";
                 } else {
-                    (void)snprintf(row, sizeof(row), "状态:正常");
+                    status = "正常";
                 }
-                OLED_PrintString(56U, 48U, row, &font16x16, OLED_COLOR_NORMAL);
+                OLED_PrintString(96U, 48U, status, &font16x16, OLED_COLOR_NORMAL);
             } else {
                 int formatted_length = app_format_temperature(
                     temperature_text, sizeof(temperature_text),
@@ -91,7 +92,8 @@ void StartScreenTask(void *argument)
                 (void)snprintf(row, sizeof(row), "电机模式:%s",
                                snapshot.motor_mode == MOTOR_AUTO ? "自动" : "手动");
                 OLED_PrintString(0U, 32U, row, &font16x16, OLED_COLOR_NORMAL);
-                (void)snprintf(row, sizeof(row), "风扇风速:%u", snapshot.manual_speed);
+                (void)snprintf(row, sizeof(row), "风扇风速:%u%%",
+                               (unsigned int)snapshot.manual_speed);
                 OLED_PrintString(0U, 48U, row, &font16x16, OLED_COLOR_NORMAL);
                 if (snapshot.param_state == PARAM_SELECT || !blink) {
                     OLED_DrawLine(0U, (uint8_t)(snapshot.selected * 16U + 15U),
@@ -109,6 +111,7 @@ void StartScreenTask(void *argument)
                 Error_Handler();
             }
             previous = snapshot;
+            previous_rpm = rpm;
             previous_valid = 1U;
             previous_blink = blink;
         }

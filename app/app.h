@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include "cmsis_os.h"
 
+/* Set to 1 to restore UART alarm text. */
+#define APP_ALARM_UART_ENABLE 0
+
 typedef enum {
     PAGE_VIEW = 0,
     PAGE_PARAM
@@ -62,6 +65,7 @@ extern osTimerId_t LEDTimerHandle;
 
 void system_init(void);
 app_ui_state_t app_get_ui_state(void);
+uint16_t app_get_fan_rpm(void);
 int app_write_param(uint8_t pid, uint16_t value);
 void app_update_sensor_state(float temperature, float humidity,
                              uint8_t fan_speed, uint8_t temperature_alarm,

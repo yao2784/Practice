@@ -46,7 +46,17 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
-
+static osThreadId_t TachTaskHandle;
+static StaticTask_t TachTaskControlBlock;
+__ALIGNED(8) static StackType_t TachTaskStack[256];
+static const osThreadAttr_t TachTask_attributes = {
+  .name = "TachTask",
+  .cb_mem = &TachTaskControlBlock,
+  .cb_size = sizeof(TachTaskControlBlock),
+  .stack_mem = TachTaskStack,
+  .stack_size = sizeof(TachTaskStack),
+  .priority = (osPriority_t) osPriorityLow,
+};
 /* USER CODE END Variables */
 /* Definitions for KnobTask */
 osThreadId_t KnobTaskHandle;
@@ -125,7 +135,7 @@ const osMutexAttr_t I2CMutex_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+extern void StartTachTask(void *argument);
 /* USER CODE END FunctionPrototypes */
 
 void StartKnobTask(void *argument);
@@ -206,7 +216,10 @@ void MX_FREERTOS_Init(void) {
   UartRxTaskHandle = osThreadNew(StartUartRxTask, NULL, &UartRxTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  TachTaskHandle = osThreadNew(StartTachTask, NULL, &TachTask_attributes);
+  if (TachTaskHandle == NULL) {
+    Error_Handler();
+  }
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -335,3 +348,4 @@ __weak void LEDCallback01(void *argument)
 /* USER CODE BEGIN Application */
 
 /* USER CODE END Application */
+

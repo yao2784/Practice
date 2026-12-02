@@ -977,6 +977,11 @@
               <FileType>1</FileType>
               <FilePath>..\app\uart_tx.c</FilePath>
             </File>
+            <File>
+              <FileName>tachprint.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\app\tachprint.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -1016,6 +1021,11 @@
               <FileName>uart_parser.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\lib\uart_parser.c</FilePath>
+            </File>
+            <File>
+              <FileName>tach.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\lib\tach.c</FilePath>
             </File>
           </Files>
         </Group>
