@@ -1,29 +1,18 @@
 #include "app.h"
 #include "key.h"
 #include "main.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
-#define PARAM_COUNT 4U
-
-static void send_ack(uint8_t pid, uint8_t result)
+static uint16_t bounded_value(int32_t value, int32_t minimum, int32_t maximum)
 {
-    uart_tx_frame_t frame;
-    uint8_t i;
-    uint8_t sum = 0U;
-
-    frame.len = 6U;
-    frame.data[0] = 0xAAU;
-    frame.data[1] = (uint8_t)frame.len;
-    frame.data[2] = 0x01U;
-    frame.data[3] = pid;
-    frame.data[4] = result;
-    for (i = 0U; i < 5U; i++) {
-        sum = (uint8_t)(sum + frame.data[i]);
+    if (value < minimum) {
+        return (uint16_t)minimum;
     }
-    frame.data[5] = sum;
-    if (osMessageQueuePut(UartQueueHandle, &frame, 0U,
-                          osWaitForever) != osOK) {
-        Error_Handler();
+    if (value > maximum) {
+        return (uint16_t)maximum;
     }
+    return (uint16_t)value;
 }
 
 static void handle_key(const keymessage *message)
@@ -39,12 +28,8 @@ static void handle_key(const keymessage *message)
         if (app_ui_state.page == PAGE_VIEW) {
             if (app_ui_state.motor_mode == MOTOR_MANUAL) {
                 value = (int32_t)app_ui_state.manual_speed + adjustment;
-                if (value < 20) {
-                    value = 20;
-                } else if (value > 100) {
-                    value = 100;
-                }
-                (void)app_write_param(3U, (uint16_t)value);
+                (void)app_write_param(UART_PID_MANUAL_PWM,
+                    bounded_value(value, APP_MANUAL_PWM_MIN, APP_MANUAL_PWM_MAX));
             }
             return;
         }
@@ -53,49 +38,35 @@ static void handle_key(const keymessage *message)
         }
         if (app_ui_state.param_state == PARAM_SELECT) {
             value = ((int32_t)app_ui_state.selected + adjustment) %
-                    (int32_t)PARAM_COUNT;
+                    (int32_t)SETTING_COUNT;
             if (value < 0) {
-                value += (int32_t)PARAM_COUNT;
+                value += (int32_t)SETTING_COUNT;
             }
             app_ui_state.selected = (uint8_t)value;
             return;
         }
 
         switch (app_ui_state.selected) {
-        case 0U:
-            value = (int32_t)(app_ui_state.temperature_threshold * 10.0f +
-                              0.5f) + adjustment * 5;
-            if (value < 240) {
-                value = 240;
-            } else if (value > 280) {
-                value = 280;
-            }
-            (void)app_write_param(0U, (uint16_t)value);
+        case SETTING_START_TEMP:
+            value = (int32_t)app_ui_state.start_temp_x10 + adjustment * APP_START_TEMP_STEP_X10;
+            (void)app_write_param(UART_PID_START_TEMP,
+                bounded_value(value, APP_START_TEMP_MIN_X10, APP_START_TEMP_MAX_X10));
             break;
-        case 1U:
-            value = (int32_t)app_ui_state.humidity_threshold + adjustment;
-            if (value < 30) {
-                value = 30;
-            } else if (value > 75) {
-                value = 75;
-            }
-            (void)app_write_param(1U, (uint16_t)value);
-            break;
-        case 2U:
-            if ((adjustment & 1) != 0) {
-                value = (app_ui_state.motor_mode == MOTOR_AUTO)
-                            ? MOTOR_MANUAL : MOTOR_AUTO;
-                (void)app_write_param(2U, (uint16_t)value);
+        case SETTING_MODE:
+            if (adjustment % 2 != 0) {
+                value = app_ui_state.motor_mode == MOTOR_AUTO ? MOTOR_MANUAL : MOTOR_AUTO;
+                (void)app_write_param(UART_PID_MODE, (uint16_t)value);
             }
             break;
-        case 3U:
+        case SETTING_MANUAL_PWM:
             value = (int32_t)app_ui_state.manual_speed + adjustment;
-            if (value < 20) {
-                value = 20;
-            } else if (value > 100) {
-                value = 100;
-            }
-            (void)app_write_param(3U, (uint16_t)value);
+            (void)app_write_param(UART_PID_MANUAL_PWM,
+                bounded_value(value, APP_MANUAL_PWM_MIN, APP_MANUAL_PWM_MAX));
+            break;
+        case SETTING_HUMIDITY:
+            value = (int32_t)app_ui_state.humidity_threshold + adjustment;
+            (void)app_write_param(UART_PID_HUMIDITY_LIMIT,
+                bounded_value(value, APP_HUMIDITY_MIN, APP_HUMIDITY_MAX));
             break;
         default:
             break;
@@ -122,8 +93,7 @@ static void handle_key(const keymessage *message)
 void StartInputTask(void *argument)
 {
     keymessage key;
-    param_cmd_t cmd;
-    osStatus_t status;
+    uart_request_t request;
     uint32_t flags;
     (void)argument;
 
@@ -134,20 +104,14 @@ void StartInputTask(void *argument)
             Error_Handler();
         }
 
-        while ((status = osMessageQueueGet(ParamcmdQueueHandle, &cmd,
-                                           NULL, 0U)) == osOK) {
-            uint8_t result = (uint8_t)!app_write_param(cmd.pid, cmd.value);
-            send_ack(cmd.pid, result);
-        }
-        if (status != osErrorResource) {
-            Error_Handler();
-        }
-        while ((status = osMessageQueueGet(KeyeventQueueHandle, &key,
-                                           NULL, 0U)) == osOK) {
+        /* 按键先取出，连续串口请求也不会阻塞本地旋钮。 */
+        while (osMessageQueueGet(KeyeventQueueHandle, &key, NULL, 0U) == osOK) {
+            taskENTER_CRITICAL();
             handle_key(&key);
+            taskEXIT_CRITICAL();
         }
-        if (status != osErrorResource) {
-            Error_Handler();
+        while (osMessageQueueGet(ParamcmdQueueHandle, &request, NULL, 0U) == osOK) {
+            app_uart_reply(&request);
         }
     }
 }

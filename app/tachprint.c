@@ -8,7 +8,6 @@
 #define TACH_WINDOW_MS 2000U
 #define TACH_HISTORY_SIZE (TACH_WINDOW_MS / TACH_SAMPLE_MS + 1U)
 #define TACH_PRINT_MS 500U
-#define TACH_UART_WAIT_MS 5U
 #if TACH_EDGE_DIAG_ENABLE
 #define TACH_TICKS_PER_MS (TACH_TIMER_HZ / 1000U)
 #define TACH_US_PER_TICK (1000000U / TACH_TIMER_HZ)
@@ -20,19 +19,12 @@ typedef struct {
     uint32_t pulse_count;
 } tach_point_t;
 
-/* One writer and one aligned halfword read on Cortex-M3. */
-static volatile uint16_t s_fan_rpm;
-
-uint16_t app_get_fan_rpm(void)
-{
-    return s_fan_rpm;
-}
-
-static void update_fan_rpm(const tach_sample_t *sample)
+static uint16_t update_fan_rpm(const tach_sample_t *sample)
 {
     static tach_point_t history[TACH_HISTORY_SIZE];
     static uint32_t oldest;
     static uint32_t used;
+    static uint16_t window_rpm;
     uint32_t new_pulses = 0U;
 
     if (used != 0U) {
@@ -40,15 +32,15 @@ static void update_fan_rpm(const tach_sample_t *sample)
         uint32_t elapsed = sample->time_ms - last->time_ms;
         if (elapsed >= TACH_TIMEOUT_MS) {
             used = 0U;
-            s_fan_rpm = 0U;
+            window_rpm = 0U;
         } else {
             new_pulses = sample->pulse_count - last->pulse_count;
         }
     }
     if (!sample->pulse_fresh) {
         used = 0U;
-        s_fan_rpm = 0U;
-        return;
+        window_rpm = 0U;
+        return 0U;
     }
 
     while (used != 0U && (used == TACH_HISTORY_SIZE ||
@@ -62,25 +54,23 @@ static void update_fan_rpm(const tach_sample_t *sample)
             uint32_t pulses = sample->pulse_count - history[oldest].pulse_count;
             uint32_t divisor = TACH_PPR * elapsed;
             uint64_t rpm = (60000ULL * pulses + divisor / 2U) / divisor;
-            s_fan_rpm = (uint16_t)(rpm > UINT16_MAX ? UINT16_MAX : rpm);
+            window_rpm = (uint16_t)(rpm > UINT16_MAX ? UINT16_MAX : rpm);
         }
     }
     history[(oldest + used) % TACH_HISTORY_SIZE] =
         (tach_point_t){sample->time_ms, sample->pulse_count};
     ++used;
+    return window_rpm;
 }
 
+#if APP_TACH_UART_ENABLE
 static bool send_frame(uart_tx_frame_t *frame, int length)
 {
     if (length <= 0 || (size_t)length >= sizeof(frame->data)) {
-        Error_Handler();
+        return false;
     }
-    frame->len = (uint16_t)length;
-    osStatus_t result = osMessageQueuePut(UartQueueHandle, frame, 0U, TACH_UART_WAIT_MS);
-    if (result != osOK && result != osErrorTimeout && result != osErrorResource) {
-        Error_Handler();
-    }
-    return result == osOK;
+    frame->len = (uint8_t)length;
+    return osMessageQueuePut(UartQueueHandle, frame, 0U, 0U) == osOK;
 }
 
 static void print_sample(uint32_t now, const tach_sample_t *sample)
@@ -90,7 +80,7 @@ static void print_sample(uint32_t now, const tach_sample_t *sample)
     static tach_edge_t previous;
     static bool have_previous;
 #endif
-    uart_tx_frame_t frame = {0};
+    uart_tx_frame_t frame = {.port = APP_PORT_USB};
     uint32_t frequency = sample->ticks == 0U ? 0U : TACH_TIMER_HZ / sample->ticks;
     int length = snprintf((char *)frame.data, sizeof(frame.data),
                           "t=%lums f=%luHz T=%u rpm=%u n=%lu\r\n",
@@ -132,24 +122,31 @@ static void print_sample(uint32_t now, const tach_sample_t *sample)
 #endif
 }
 
+#endif
+
 void StartTachTask(void *argument)
 {
     (void)argument;
     TACH_Start();
     uint32_t next_sample = osKernelGetTickCount();
+#if APP_TACH_UART_ENABLE
     uint32_t next_print = next_sample;
+#endif
 
     for (;;) {
-        uint32_t now = osKernelGetTickCount();
         tach_sample_t sample = TACH_GetSample();
-        update_fan_rpm(&sample);
+        uint16_t rpm = update_fan_rpm(&sample);
+        app_update_tach_state(rpm, sample.pulse_fresh);
+
+#if APP_TACH_UART_ENABLE
+        uint32_t now = osKernelGetTickCount();
 
         uint32_t print_lateness = now - next_print;
         if (print_lateness < UINT32_MAX / 2U) {
             print_sample(now, &sample);
             next_print = now + TACH_PRINT_MS - print_lateness % TACH_PRINT_MS;
         }
-
+#endif
         next_sample += TACH_SAMPLE_MS;
         if (osDelayUntil(next_sample) == osErrorParameter) {
             /* Rebase after a missed deadline instead of taking catch-up samples. */

@@ -8,7 +8,7 @@
 #define TACH_TIMEOUT_MS   500U
 #define TACH_TIMER_HZ     100000U
 #ifndef TACH_EDGE_DIAG_ENABLE
-#define TACH_EDGE_DIAG_ENABLE 1
+#define TACH_EDGE_DIAG_ENABLE 0
 #endif
 
 typedef struct {

@@ -156,7 +156,6 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
   */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
-  app_uart_rx_init();
 
   /* USER CODE END Init */
   /* Create the mutex(es) */
@@ -184,10 +183,10 @@ void MX_FREERTOS_Init(void) {
   KeyeventQueueHandle = osMessageQueueNew (16, sizeof(keymessage), &KeyeventQueue_attributes);
 
   /* creation of UartQueue */
-  UartQueueHandle = osMessageQueueNew (4, 64, &UartQueue_attributes);
+  UartQueueHandle = osMessageQueueNew (8, sizeof(uart_tx_frame_t), &UartQueue_attributes);
 
   /* creation of ParamcmdQueue */
-  ParamcmdQueueHandle = osMessageQueueNew (4, 4, &ParamcmdQueue_attributes);
+  ParamcmdQueueHandle = osMessageQueueNew (4, sizeof(uart_request_t), &ParamcmdQueue_attributes);
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
@@ -348,4 +347,3 @@ __weak void LEDCallback01(void *argument)
 /* USER CODE BEGIN Application */
 
 /* USER CODE END Application */
-

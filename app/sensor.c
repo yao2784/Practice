@@ -9,26 +9,17 @@
 
 static uint8_t led_state;
 
-static void send_alarm(const char *text, size_t len)
+#if APP_ALARM_UART_ENABLE
+static void send_alarm(const char *text, int length)
 {
-#if (APP_ALARM_UART_ENABLE != 0)
-    uart_tx_frame_t frame = {0};
-
-    if (len >= sizeof(frame.data)) {
-        Error_Handler();
+    uart_tx_frame_t frame = {.port = APP_PORT_USB};
+    if (length > 0 && (size_t)length < sizeof(frame.data)) {
+        frame.len = (uint8_t)length;
+        memcpy(frame.data, text, (size_t)length);
+        (void)osMessageQueuePut(UartQueueHandle, &frame, 0U, 0U);
     }
-    frame.len = (uint16_t)len;
-    memcpy(frame.data, text, len);
-    if (osMessageQueuePut(UartQueueHandle, &frame, 0U,
-                          osWaitForever) != osOK) {
-        Error_Handler();
-    }
-#else
-    (void)text;
-    (void)len;
-#endif
 }
-
+#endif
 void StartSensorTask(void *argument)
 {
     float temperature = 0.0f;
@@ -43,9 +34,6 @@ void StartSensorTask(void *argument)
     uint8_t retry;
     HAL_StatusTypeDef result;
     app_ui_state_t settings;
-    char text[62];
-    char temperature_text[16];
-    int length;
     (void)argument;
 
     for (;;) {
@@ -89,12 +77,14 @@ void StartSensorTask(void *argument)
             }
         }
         if (!measurement_ready) {
+            app_invalidate_sensor_state();
             osDelay(920U);
             continue;
         }
 
         settings = app_get_ui_state();
-        temperature_alarm = (uint8_t)(temperature >= settings.temperature_threshold);
+        float threshold = settings.start_temp_x10 / 10.0f;
+        temperature_alarm = (uint8_t)(temperature >= threshold);
         humidity_alarm = (uint8_t)(humidity >= settings.humidity_threshold);
 
         if (temperature_alarm) {
@@ -104,7 +94,7 @@ void StartSensorTask(void *argument)
             }
             if (settings.motor_mode == MOTOR_AUTO) {
                 calculated_speed = 20.0f +
-                    (temperature - settings.temperature_threshold) / 0.5f * 5.0f;
+                    (temperature - threshold) / 0.5f * 5.0f;
                 speed = (calculated_speed > 100.0f)
                             ? 100U : (uint8_t)calculated_speed;
             } else {
@@ -133,30 +123,23 @@ void StartSensorTask(void *argument)
         app_update_sensor_state(temperature, humidity, speed,
                                 temperature_alarm, humidity_alarm);
 
+#if APP_ALARM_UART_ENABLE
+        char text[62];
         if (temperature_alarm) {
-            length = app_format_temperature(temperature_text,
-                                            sizeof(temperature_text),
-                                            temperature);
-            if (length < 0 || (size_t)length >= sizeof(temperature_text)) {
-                Error_Handler();
-            }
-            length = snprintf(text, sizeof(text),
-                              "高温警报！温度：%s℃，风扇转速：%u%%\r\n",
-                              temperature_text, (unsigned int)speed);
-            if (length < 0 || (size_t)length >= sizeof(text)) {
-                Error_Handler();
-            }
-            send_alarm(text, (size_t)length);
+            char temperature_text[16];
+            int16_t rounded_temp = (int16_t)(temperature * 10.0f + 0.5f);
+            (void)app_format_temperature(temperature_text, sizeof(temperature_text), rounded_temp);
+            int length = snprintf(text, sizeof(text),
+                                  "高温警报！温度：%s℃，占空比：%u%%\r\n",
+                                  temperature_text, (unsigned int)speed);
+            send_alarm(text, length);
         }
         if (humidity_alarm) {
-            length = snprintf(text, sizeof(text),
-                              "高湿警报！湿度：%u%%RH\r\n",
-                              (unsigned int)(humidity + 0.5f));
-            if (length < 0 || (size_t)length >= sizeof(text)) {
-                Error_Handler();
-            }
-            send_alarm(text, (size_t)length);
+            int length = snprintf(text, sizeof(text), "高湿警报！湿度：%u%%RH\r\n",
+                                  (unsigned int)(humidity + 0.5f));
+            send_alarm(text, length);
         }
+#endif
 
         previous_temperature_alarm = temperature_alarm;
         osDelay(920U);

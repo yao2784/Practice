@@ -5,12 +5,15 @@
 #include "oled.h"
 #include "tim.h"
 
+#include "FreeRTOS.h"
+#include "task.h"
+
 #include <stdio.h>
 
 app_ui_state_t app_ui_state = {
     .page = PAGE_VIEW,
     .param_state = PARAM_SELECT,
-    .temperature_threshold = 27.0f,
+    .start_temp_x10 = 270U,
     .humidity_threshold = 75U,
     .motor_mode = MOTOR_AUTO,
     .manual_speed = 20U
@@ -18,8 +21,6 @@ app_ui_state_t app_ui_state = {
 
 typedef char uart_frame_size_check[
     (sizeof(uart_tx_frame_t) == 64U) ? 1 : -1];
-typedef char param_cmd_size_check[
-    (sizeof(param_cmd_t) == 4U) ? 1 : -1];
 
 void system_init(void)
 {
@@ -37,67 +38,177 @@ void system_init(void)
     DRV8833_Coast();
 }
 
+#define ENV_MAX_AGE_MS  3000U
+#define AGE_MAX_MS      0xFFFEU
+#define FAN_GRACE_MS    2000U
+
+static uint16_t config_rev;
+static int16_t temp_x10;
+static uint8_t humidity_percent;
+static uint8_t env_flags;
+static uint8_t output_pwm;
+static uint32_t last_sample_ms;
+static bool have_sample;
+static bool sample_age_capped;
+static uint16_t window_rpm;
+static bool tach_pulse_fresh;
+static uint32_t fan_start_ms;
+static bool fan_grace_elapsed;
+
 app_ui_state_t app_get_ui_state(void)
 {
-    return app_ui_state;
+    app_ui_state_t ui;
+    taskENTER_CRITICAL();
+    ui = app_ui_state;
+    taskEXIT_CRITICAL();
+    return ui;
 }
 
-int app_write_param(uint8_t pid, uint16_t value)
+static uart_result_t validate_param(uint8_t pid, uint16_t value)
 {
     switch (pid) {
-    case 0U:
-        if (value < 240U || value > 280U || ((value - 240U) % 5U) != 0U) {
-            return 0;
+    case UART_PID_START_TEMP:
+        if (value < APP_START_TEMP_MIN_X10 || value > APP_START_TEMP_MAX_X10) {
+            return UART_RESULT_RANGE;
         }
-        app_ui_state.temperature_threshold = (float)value / 10.0f;
-        break;
-    case 1U:
-        if (value < 30U || value > 75U) {
-            return 0;
-        }
-        app_ui_state.humidity_threshold = (uint8_t)value;
-        break;
-    case 2U:
-        if (value > 1U) {
-            return 0;
-        }
-        app_ui_state.motor_mode = (app_motor_mode_t)value;
-        break;
-    case 3U:
-        if (value < 20U || value > 100U) {
-            return 0;
-        }
-        app_ui_state.manual_speed = (uint8_t)value;
-        break;
+        return (value - APP_START_TEMP_MIN_X10) % APP_START_TEMP_STEP_X10 == 0U ? UART_RESULT_OK : UART_RESULT_STEP;
+    case UART_PID_HUMIDITY_LIMIT:
+        return value >= APP_HUMIDITY_MIN && value <= APP_HUMIDITY_MAX ? UART_RESULT_OK : UART_RESULT_RANGE;
+    case UART_PID_MODE:
+        return value <= MOTOR_MANUAL ? UART_RESULT_OK : UART_RESULT_RANGE;
+    case UART_PID_MANUAL_PWM:
+        return value >= APP_MANUAL_PWM_MIN && value <= APP_MANUAL_PWM_MAX ? UART_RESULT_OK : UART_RESULT_RANGE;
     default:
-        return 0;
+        return UART_RESULT_PID;
     }
-    return 1;
+}
+
+app_write_result_t app_write_param(uint8_t pid, uint16_t value)
+{
+    app_write_result_t reply = {validate_param(pid, value), UINT16_MAX, 0U};
+
+    /* 串口与旋钮的写入都从这里提交。实际值和修订号在同一临界区内取得。 */
+    taskENTER_CRITICAL();
+    switch (pid) {
+    case UART_PID_START_TEMP: reply.value = app_ui_state.start_temp_x10; break;
+    case UART_PID_HUMIDITY_LIMIT: reply.value = app_ui_state.humidity_threshold; break;
+    case UART_PID_MODE: reply.value = (uint16_t)app_ui_state.motor_mode; break;
+    case UART_PID_MANUAL_PWM: reply.value = app_ui_state.manual_speed; break;
+    default: break;
+    }
+
+    if (reply.result == UART_RESULT_OK && reply.value != value) {
+        switch (pid) {
+        case UART_PID_START_TEMP: app_ui_state.start_temp_x10 = value; break;
+        case UART_PID_HUMIDITY_LIMIT: app_ui_state.humidity_threshold = (uint8_t)value; break;
+        case UART_PID_MODE: app_ui_state.motor_mode = (app_motor_mode_t)value; break;
+        case UART_PID_MANUAL_PWM: app_ui_state.manual_speed = (uint8_t)value; break;
+        default: break;
+        }
+        ++config_rev;
+        reply.value = value;
+    }
+    reply.revision = config_rev;
+    taskEXIT_CRITICAL();
+    return reply;
 }
 
 void app_update_sensor_state(float temperature, float humidity,
-                             uint8_t fan_speed, uint8_t temperature_alarm,
-                             uint8_t humidity_alarm)
+                             uint8_t pwm, bool temperature_alarm,
+                             bool humidity_alarm)
 {
-    app_ui_state.temperature = temperature;
-    app_ui_state.humidity = humidity;
-    app_ui_state.fan_speed = fan_speed;
-    app_ui_state.temperature_alarm = temperature_alarm;
-    app_ui_state.humidity_alarm = humidity_alarm;
+    int16_t rounded_temp = (int16_t)(temperature * 10.0f +
+                           (temperature >= 0.0f ? 0.5f : -0.5f));
+    uint8_t rounded_humidity = (uint8_t)(humidity + 0.5f);
+    uint8_t flags = APP_FLAG_ENV_VALID |
+                    (temperature_alarm ? APP_FLAG_HIGH_TEMP : 0U) |
+                    (humidity_alarm ? APP_FLAG_HIGH_HUMIDITY : 0U);
+
+    /* 测量值、PWM 和告警属于同一控制周期，读取快照时一起发布。 */
+    taskENTER_CRITICAL();
+    uint32_t now = HAL_GetTick();
+    if (output_pwm == 0U && pwm != 0U) {
+        fan_start_ms = now;
+        fan_grace_elapsed = false;
+    }
+    output_pwm = pwm;
+    last_sample_ms = now;
+    have_sample = true;
+    sample_age_capped = false;
+    temp_x10 = rounded_temp;
+    humidity_percent = rounded_humidity;
+    env_flags = flags;
+    taskEXIT_CRITICAL();
 }
 
-int app_format_temperature(char *buffer, size_t capacity, float temperature)
+void app_invalidate_sensor_state(void)
 {
-    int32_t tenths;
-    uint32_t magnitude;
+    taskENTER_CRITICAL();
+    /* 采样未就绪时保留上次采样时间和基线 PWM，仅清除有效性和告警。 */
+    env_flags = 0U;
+    taskEXIT_CRITICAL();
+}
 
-    tenths = (int32_t)(temperature * 10.0f +
-                       ((temperature >= 0.0f) ? 0.5f : -0.5f));
-    magnitude = (tenths < 0)
-                    ? (uint32_t)(-(tenths + 1)) + 1U
-                    : (uint32_t)tenths;
-    return snprintf(buffer, capacity, "%s%lu.%lu",
-                    (tenths < 0) ? "-" : "",
-                    (unsigned long)(magnitude / 10U),
-                    (unsigned long)(magnitude % 10U));
+void app_update_tach_state(uint16_t rpm, bool pulse_fresh)
+{
+    taskENTER_CRITICAL();
+    window_rpm = rpm;
+    tach_pulse_fresh = pulse_fresh;
+    taskEXIT_CRITICAL();
+}
+
+app_snapshot_t app_get_snapshot(void)
+{
+    app_snapshot_t snapshot = {0};
+
+    /* 配置可以先于下一次采样更新；快照包含当前配置与已发布的测量。 */
+    taskENTER_CRITICAL();
+    uint32_t now = HAL_GetTick();
+    uint32_t age = now - last_sample_ms;
+    snapshot.ui = app_ui_state;
+    snapshot.config_rev = config_rev;
+    snapshot.output_pwm = output_pwm;
+    if (!have_sample) {
+        snapshot.sample_age_ms = UINT16_MAX;
+    } else {
+        if (age >= AGE_MAX_MS) {
+            sample_age_capped = true;
+        }
+        snapshot.sample_age_ms = sample_age_capped ? AGE_MAX_MS : (uint16_t)age;
+        if (!sample_age_capped && age < ENV_MAX_AGE_MS) {
+            snapshot.flags = env_flags;
+            if ((env_flags & APP_FLAG_ENV_VALID) != 0U) {
+                snapshot.temp_x10 = temp_x10;
+                snapshot.humidity = humidity_percent;
+            }
+        }
+    }
+
+    /* 停机时仍可显示新鲜的滑行转速。没有新鲜脉冲后，0 rpm 是有效值。 */
+    if ((tach_pulse_fresh && window_rpm != 0U) ||
+        (!tach_pulse_fresh && output_pwm == 0U)) {
+        snapshot.flags |= APP_FLAG_RPM_VALID;
+        snapshot.rpm = tach_pulse_fresh ? window_rpm : 0U;
+    }
+    if (output_pwm == 0U) {
+        snapshot.fan_state = FAN_STANDBY;
+    } else {
+        if (now - fan_start_ms >= FAN_GRACE_MS) {
+            fan_grace_elapsed = true;
+        }
+        if ((snapshot.flags & APP_FLAG_RPM_VALID) != 0U) {
+            snapshot.fan_state = FAN_RUNNING;
+        } else {
+            snapshot.fan_state = fan_grace_elapsed ? FAN_TACH_FAULT : FAN_STARTING;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return snapshot;
+}
+
+int app_format_temperature(char *buffer, size_t capacity, int16_t temp_x10)
+{
+    unsigned int magnitude = (unsigned int)(temp_x10 < 0 ? -(int)temp_x10 : temp_x10);
+    return snprintf(buffer, capacity, "%s%u.%u", temp_x10 < 0 ? "-" : "",
+                    magnitude / 10U, magnitude % 10U);
 }
